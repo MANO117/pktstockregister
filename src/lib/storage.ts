@@ -1,5 +1,5 @@
 import { Scheme, Overseer, Panchayat, Beneficiary, StockTransaction, MaterialType, SystemUser, Material } from '../types';
-import { format, isSameDay, parseISO, startOfDay, addDays, subDays } from 'date-fns';
+import { isSameDay, parseISO, startOfDay, subDays } from 'date-fns';
 
 const KEYS = {
   SCHEMES: 'stock_schemes',
@@ -9,32 +9,72 @@ const KEYS = {
   TRANSACTIONS: 'stock_transactions',
   USERS: 'stock_users',
   MATERIALS: 'stock_materials',
+} as const;
+
+type CollectionKey = typeof KEYS[keyof typeof KEYS];
+
+const pendingPushes = new Map<CollectionKey, ReturnType<typeof setTimeout>>();
+
+const pushToServer = (key: CollectionKey, value: unknown) => {
+  const existing = pendingPushes.get(key);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    pendingPushes.delete(key);
+    fetch(`/api/collections/${key}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(value),
+    }).catch((err) => {
+      console.warn(`Failed to sync ${key} to database`, err);
+    });
+  }, 200);
+  pendingPushes.set(key, timer);
 };
 
-export const Storage = {
-  getMaterials: (): Material[] => JSON.parse(localStorage.getItem(KEYS.MATERIALS) || '[]'),
-  setMaterials: (data: Material[]) => localStorage.setItem(KEYS.MATERIALS, JSON.stringify(data)),
+const writeLocal = <T>(key: CollectionKey, value: T): void => {
+  localStorage.setItem(key, JSON.stringify(value));
+  pushToServer(key, value);
+};
 
-  getSchemes: (): Scheme[] => JSON.parse(localStorage.getItem(KEYS.SCHEMES) || '[]'),
-  setSchemes: (data: Scheme[]) => localStorage.setItem(KEYS.SCHEMES, JSON.stringify(data)),
-  
-  getOverseers: (): Overseer[] => JSON.parse(localStorage.getItem(KEYS.OVERSEERS) || '[]'),
-  setOverseers: (data: Overseer[]) => localStorage.setItem(KEYS.OVERSEERS, JSON.stringify(data)),
-  
-  getPanchayats: (): Panchayat[] => JSON.parse(localStorage.getItem(KEYS.PANCHAYATS) || '[]'),
-  setPanchayats: (data: Panchayat[]) => localStorage.setItem(KEYS.PANCHAYATS, JSON.stringify(data)),
-  
-  getBeneficiaries: (): Beneficiary[] => JSON.parse(localStorage.getItem(KEYS.BENEFICIARIES) || '[]'),
-  setBeneficiaries: (data: Beneficiary[]) => localStorage.setItem(KEYS.BENEFICIARIES, JSON.stringify(data)),
-  
-  getTransactions: (): StockTransaction[] => JSON.parse(localStorage.getItem(KEYS.TRANSACTIONS) || '[]'),
-  setTransactions: (data: StockTransaction[]) => localStorage.setItem(KEYS.TRANSACTIONS, JSON.stringify(data)),
+const readLocal = <T>(key: CollectionKey): T => JSON.parse(localStorage.getItem(key) || '[]');
+
+export const Storage = {
+  hydrate: async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/collections');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const remote = (await res.json()) as Record<string, unknown>;
+      for (const key of Object.values(KEYS)) {
+        if (Array.isArray(remote[key])) {
+          localStorage.setItem(key, JSON.stringify(remote[key]));
+        }
+      }
+    } catch (err) {
+      console.warn('Database hydrate failed; using local cache', err);
+    }
+  },
+
+  getMaterials: (): Material[] => readLocal(KEYS.MATERIALS),
+  setMaterials: (data: Material[]) => writeLocal(KEYS.MATERIALS, data),
+
+  getSchemes: (): Scheme[] => readLocal(KEYS.SCHEMES),
+  setSchemes: (data: Scheme[]) => writeLocal(KEYS.SCHEMES, data),
+
+  getOverseers: (): Overseer[] => readLocal(KEYS.OVERSEERS),
+  setOverseers: (data: Overseer[]) => writeLocal(KEYS.OVERSEERS, data),
+
+  getPanchayats: (): Panchayat[] => readLocal(KEYS.PANCHAYATS),
+  setPanchayats: (data: Panchayat[]) => writeLocal(KEYS.PANCHAYATS, data),
+
+  getBeneficiaries: (): Beneficiary[] => readLocal(KEYS.BENEFICIARIES),
+  setBeneficiaries: (data: Beneficiary[]) => writeLocal(KEYS.BENEFICIARIES, data),
+
+  getTransactions: (): StockTransaction[] => readLocal(KEYS.TRANSACTIONS),
+  setTransactions: (data: StockTransaction[]) => writeLocal(KEYS.TRANSACTIONS, data),
 
   calculateDailyBalance: (material: MaterialType, targetDate: string) => {
     const transactions = Storage.getTransactions().filter(t => t.material === material);
-    const sortedDates = [...new Set(transactions.map(t => startOfDay(parseISO(t.date)).toISOString()))].sort();
-    
-    // Calculate historical balance up to previous day
+
     const getBalanceAtEndOf = (dateIso: string) => {
       const dayEnd = parseISO(dateIso);
       return transactions
@@ -44,10 +84,10 @@ export const Storage = {
 
     const targetStart = startOfDay(parseISO(targetDate));
     const yesterday = subDays(targetStart, 1);
-    
+
     const openingBalance = getBalanceAtEndOf(yesterday.toISOString());
     const dayTransactions = transactions.filter(t => isSameDay(parseISO(t.date), targetStart));
-    
+
     const receipts = dayTransactions.filter(t => t.type === 'RECEIPT').reduce((acc, t) => acc + t.quantity, 0);
     const issues = dayTransactions.filter(t => t.type === 'ISSUE').reduce((acc, t) => acc + t.quantity, 0);
     const closingBalance = openingBalance + receipts - issues;
@@ -60,14 +100,14 @@ export const Storage = {
     return transactions.reduce((acc, t) => acc + (t.type === 'RECEIPT' ? t.quantity : -t.quantity), 0);
   },
 
-  getUsers: (): SystemUser[] => JSON.parse(localStorage.getItem(KEYS.USERS) || '[]'),
-  setUsers: (data: SystemUser[]) => localStorage.setItem(KEYS.USERS, JSON.stringify(data)),
-  
+  getUsers: (): SystemUser[] => readLocal(KEYS.USERS),
+  setUsers: (data: SystemUser[]) => writeLocal(KEYS.USERS, data),
+
   approveUser: (userId: string) => {
     const users = Storage.getUsers();
     Storage.setUsers(users.map(u => u.id === userId ? { ...u, status: 'APPROVED' } : u));
   },
-  
+
   rejectUser: (userId: string) => {
     const users = Storage.getUsers();
     Storage.setUsers(users.map(u => u.id === userId ? { ...u, status: 'REJECTED' } : u));
