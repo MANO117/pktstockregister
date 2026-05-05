@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LayoutDashboard, Database, ClipboardList, BookOpen, BarChart3, Menu, X, LogOut, Shield, Package, User, Lock, ChevronRight } from 'lucide-react';
 import MasterData from './components/MasterData';
 import StockEntry from './components/StockEntry';
@@ -26,6 +26,11 @@ export default function App() {
   const [credentials, setCredentials] = useState({ username: '', password: '' });
   const [showSignup, setShowSignup] = useState(false);
   const [signupData, setSignupData] = useState({ username: '', password: '' });
+  const [isHydrating, setIsHydrating] = useState(true);
+
+  useEffect(() => {
+    Storage.hydrate().finally(() => setIsHydrating(false));
+  }, []);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,6 +105,17 @@ export default function App() {
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     ...(isAdmin ? [{ id: 'users', label: 'User Admin', icon: Shield }] : []),
   ];
+
+  if (isHydrating) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
+        <div className="text-center">
+          <div className="w-12 h-12 border-4 border-blue-400 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Loading data from database</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!isLoggedIn) {
     return (
